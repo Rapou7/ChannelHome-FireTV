@@ -11,3 +11,18 @@ launcher/local.properties
 .DS_Store
 *.swp
 *~
+
+# Local audio, signing material and build outputs
+launcher/app/src/localAudio/
+*.apk
+*.keystore
+*.jks
+*.pem
+*.p12
+*.key
+keystore.properties
+.env
+.env.*
+.idea/
+*.iml
+__pycache__/

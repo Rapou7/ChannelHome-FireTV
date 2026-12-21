@@ -12,6 +12,7 @@ import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Outline;
+import android.graphics.Path;
 import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -61,6 +62,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         final String label;
         final ComponentName component;
         final String pkg;
+        final String launchCategory;
         final Drawable banner;
         final Drawable icon;
         /** Text under the tile when it is focused in the grid: the label, plus the caption for a card. */
@@ -69,14 +71,24 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         int ambient;
 
         Entry(String label, ComponentName component, Drawable banner, Drawable icon) {
-            this(APP, label, component, banner, icon, null, 0);
+            this(APP, label, component, banner, icon, null, 0, Intent.CATEGORY_LEANBACK_LAUNCHER);
+        }
+
+        Entry(String label, ComponentName component, Drawable banner, Drawable icon, String launchCategory) {
+            this(APP, label, component, banner, icon, null, 0, launchCategory);
         }
 
         Entry(int kind, String label, ComponentName component, Drawable banner, Drawable icon, String caption, int accent) {
+            this(kind, label, component, banner, icon, caption, accent, Intent.CATEGORY_LEANBACK_LAUNCHER);
+        }
+
+        Entry(int kind, String label, ComponentName component, Drawable banner, Drawable icon, String caption, int accent,
+              String launchCategory) {
             this.kind = kind;
             this.label = label;
             this.component = component;
             this.pkg = component.getPackageName();
+            this.launchCategory = launchCategory;
             this.banner = banner;
             this.icon = icon;
             this.name = caption == null ? label : label + " \u00B7 " + caption;
@@ -84,9 +96,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         }
     }
 
-    static final float FOCUS_SCALE = 1.10f;
+    static final float FOCUS_SCALE = 1.03f;
     /** Design size of a tile (dp); tiles shrink from here when the columns don't fit, see tileWidthPx. */
-    static final float DESIGN_W_DP = 180f, DESIGN_H_DP = 101f;
+    static final float DESIGN_W_DP = 192f, DESIGN_H_DP = 108f;
 
     /**
      * Tile width for a grid of this inner width: the cell minus room for the focus zoom and the glass
@@ -106,7 +118,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
     /** Height of one grid item: the tile, the name label under it and the item's own padding. */
     static int itemHeightPx(int tileHeightPx, float density) {
-        return tileHeightPx + Math.round(45 * density);
+        return tileHeightPx + Math.round(10 * density);
     }
 
     private final Context ctx;
@@ -125,7 +137,10 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     private final boolean showHomeSettings;
     /** Calmer motion for weak GPUs (config.xml, reduced_motion): no overshoot, shorter fades. */
     private final boolean reducedMotion;
+    static final int ROWS = 3;
+    private final List<Entry> allItems = new ArrayList<>();
     private final List<Entry> items = new ArrayList<>();
+    private int currentPage = 0;
 
     AppAdapter(Context ctx, TileListener listener, int dockSize, Config cfg) {
         this.ctx = ctx;
@@ -150,7 +165,27 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     void reload(List<Cards.Card> cards) {
         PackageManager pm = ctx.getPackageManager();
         Intent probe = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
-        List<ResolveInfo> found = pm.queryIntentActivities(probe, 0);
+        List<ResolveInfo> found = new ArrayList<>(pm.queryIntentActivities(probe, 0));
+        // Fire OS ships Amazon Appstore without CATEGORY_LEANBACK_LAUNCHER; include it when enabled.
+        boolean hasStore = false;
+        Set<ComponentName> launcherOnly = new HashSet<>();
+        for (ResolveInfo ri : found) {
+            if (ri.activityInfo != null && "com.amazon.venezia".equals(ri.activityInfo.packageName)) {
+                hasStore = true;
+                break;
+            }
+        }
+        if (!hasStore && !hidden.contains("com.amazon.venezia")) {
+            Intent storeProbe = new Intent(Intent.ACTION_MAIN)
+                    .addCategory(Intent.CATEGORY_LAUNCHER)
+                    .setPackage("com.amazon.venezia");
+            for (ResolveInfo ri : pm.queryIntentActivities(storeProbe, 0)) {
+                if (ri.activityInfo != null) {
+                    launcherOnly.add(new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name));
+                    found.add(ri);
+                }
+            }
+        }
         Map<String, Cards.Card> cardByPkg = new HashMap<>();
         for (Cards.Card c : cards) cardByPkg.put(c.pkg, c);
         List<Entry> fresh = new ArrayList<>();
@@ -159,16 +194,18 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             String pkg = ri.activityInfo.packageName;
             if (pkg.equals(ctx.getPackageName()) || hidden.contains(pkg)) continue;
             ComponentName component = new ComponentName(pkg, ri.activityInfo.name);
+            String category = launcherOnly.contains(component)
+                    ? Intent.CATEGORY_LAUNCHER : Intent.CATEGORY_LEANBACK_LAUNCHER;
             Cards.Card card = cardByPkg.get(pkg);
             if (card != null && !card.component.equals(component)) continue;   // the card stands in for this tile
             Drawable banner = loadBanner(pm, ri);
             Drawable icon = ri.loadIcon(pm);
             if (card != null) {
-                fresh.add(new Entry(Entry.CARD, card.label, component, banner, icon, card.caption, card.accent));
+                fresh.add(new Entry(Entry.CARD, card.label, component, banner, icon, card.caption, card.accent, category));
             } else {
                 // Same cleaner as the card prompt: an app label with a bidi override or line separator must not
                 // redraw the tile name as something else (#117).
-                fresh.add(new Entry(Cards.cleanLabel(String.valueOf(ri.loadLabel(pm)), pkg), component, banner, icon));
+                fresh.add(new Entry(Cards.cleanLabel(String.valueOf(ri.loadLabel(pm)), pkg), component, banner, icon, category));
             }
         }
         Collections.sort(fresh, (a, b) -> {
@@ -197,9 +234,95 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             fresh.add(docked + i, new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-dock-slot-" + i),
                     null, null, null, 0));
         }
+        allItems.clear();
+        allItems.addAll(fresh);
+        if (currentPage >= pageCount()) currentPage = Math.max(0, pageCount() - 1);
+        rebuildPage();
+    }
+
+    int pageSize() {
+        return Math.max(1, ROWS * dockSize);
+    }
+
+    int pageCount() {
+        return Math.max(1, (allItems.size() + pageSize() - 1) / pageSize());
+    }
+
+    int currentPage() {
+        return currentPage;
+    }
+
+    void setPage(int page) {
+        int clamped = Math.max(0, Math.min(page, pageCount() - 1));
+        if (clamped == currentPage && items.size() == pageSize()) return;
+        currentPage = clamped;
+        rebuildPage();
+    }
+
+    private void rebuildPage() {
         items.clear();
-        items.addAll(fresh);
+        int ps = pageSize();
+        int start = currentPage * ps;
+        int end = Math.min(allItems.size(), start + ps);
+        for (int i = start; i < end; i++) {
+            items.add(allItems.get(i));
+        }
+        while (items.size() < ps) {
+            int idx = items.size();
+            items.add(new Entry(Entry.EMPTY, "", new ComponentName(ctx, "empty-page-slot-" + currentPage + "-" + idx),
+                    null, null, null, 0));
+        }
         notifyDataSetChanged();
+    }
+
+    int globalCount() {
+        return allItems.size();
+    }
+
+    Entry globalEntryAt(int globalPos) {
+        if (globalPos < 0 || globalPos >= allItems.size()) return null;
+        Entry e = allItems.get(globalPos);
+        return e.kind == Entry.EMPTY ? null : e;
+    }
+
+    int globalIndexAt(int pagePos) {
+        int g = currentPage * pageSize() + pagePos;
+        return g >= 0 && g < allItems.size() ? g : -1;
+    }
+
+    int globalPositionOf(String key) {
+        if (key == null) return -1;
+        for (int i = 0; i < allItems.size(); i++) {
+            if (allItems.get(i).kind != Entry.EMPTY
+                    && allItems.get(i).component.flattenToShortString().equals(key)) return i;
+        }
+        return -1;
+    }
+
+    int pageOfGlobal(int globalPos) {
+        return Math.max(0, Math.min(pageCount() - 1, Math.max(0, globalPos) / pageSize()));
+    }
+
+    boolean isRealAt(int pagePos) {
+        return pagePos >= 0 && pagePos < items.size() && items.get(pagePos).kind != Entry.EMPTY;
+    }
+
+    boolean hasRealInRow(int row) {
+        int start = row * dockSize;
+        int end = Math.min(items.size(), start + dockSize);
+        for (int i = start; i < end; i++) {
+            if (items.get(i).kind != Entry.EMPTY) return true;
+        }
+        return false;
+    }
+
+    int lastRealInRow(int row) {
+        int start = row * dockSize;
+        int end = Math.min(items.size(), start + dockSize);
+        for (int i = end - 1; i >= start; i--) {
+            if (items.get(i).kind != Entry.EMPTY) return i;
+        }
+        return focusablePosition(0);
     }
 
     private Drawable loadBanner(PackageManager pm, ResolveInfo ri) {
@@ -233,7 +356,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         View name = v.findViewById(R.id.name);
         ViewGroup.MarginLayoutParams nameLp = (ViewGroup.MarginLayoutParams) name.getLayoutParams();
         nameLp.width = w;
-        nameLp.topMargin = h + Math.round(7 * density);
+        nameLp.topMargin = 0;
         name.setLayoutParams(nameLp);
         return new Holder(v, listener, animations, advancedEffects, reducedMotion);
     }
@@ -242,18 +365,34 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     public void onBindViewHolder(@NonNull Holder h, int position) {
         Entry e = items.get(position);
         if (e.kind == Entry.EMPTY) {
-            // A free dock slot keeps its place in the row and the band, but shows nothing and takes no focus.
-            h.card.setVisibility(View.INVISIBLE);
+            // Wii Menu empty channel slot: pillowy squircle frosted box, non-focusable.
+            h.card.setBackground(new WiiShape.SlotDrawable(ctx.getResources().getDisplayMetrics().density, true));
+            h.card.setForeground(null);
+            h.card.setElevation(0f);
+            h.card.setVisibility(View.VISIBLE);
             h.card.setFocusable(false);
+            h.card.setClickable(false);
+            h.card.setScaleX(1f);
+            h.card.setScaleY(1f);
+            h.card.setTranslationY(0f);
+            h.card.setTranslationZ(0f);
             h.name.setVisibility(View.INVISIBLE);
             h.banner.setImageDrawable(null);
+            h.banner.setVisibility(View.GONE);
             h.icon.setImageDrawable(null);
+            h.icon.setVisibility(View.GONE);
+            h.label.setVisibility(View.GONE);
             h.card.setOnClickListener(null);
             h.card.setOnLongClickListener(null);
             return;
         }
+        float dens = ctx.getResources().getDisplayMetrics().density;
+        h.card.setBackgroundColor(Color.TRANSPARENT);
+        h.card.setForeground(new WiiShape.SlotDrawable(dens, false));
+        h.card.setElevation(0f);
         h.card.setVisibility(View.VISIBLE);
         h.card.setFocusable(true);
+        h.card.setClickable(true);
         h.name.setText(e.name);
         h.name.setVisibility(position < dockSize ? View.INVISIBLE : View.VISIBLE);   // the dock has no labels
         boolean focused = h.card.isFocused();   // a rebind after reload() can hit the focused tile
@@ -261,7 +400,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         h.card.setScaleX(focused && animations ? focusScale() : 1f);
         h.card.setScaleY(focused && animations ? focusScale() : 1f);
         h.card.setTranslationY(focused && advancedEffects ? -4f * ctx.getResources().getDisplayMetrics().density : 0f);
-        h.card.setTranslationZ(focused && advancedEffects ? 8f * ctx.getResources().getDisplayMetrics().density : 0f);
+        h.card.setTranslationZ(0f);
         h.banner.setScaleX(focused && advancedEffects ? 1.035f : 1f);
         h.banner.setScaleY(focused && advancedEffects ? 1.035f : 1f);
         if (e.banner != null) {
@@ -270,14 +409,21 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             h.icon.setVisibility(View.GONE);
             h.label.setVisibility(View.GONE);
         } else {
+            h.card.setBackgroundColor(Color.WHITE);
             h.banner.setImageDrawable(null);
             h.banner.setVisibility(View.GONE);
             h.icon.setImageDrawable(e.icon);
             h.icon.setVisibility(View.VISIBLE);
             h.label.setText(e.label);
+            h.label.setTextColor(0xFF2F3E49);
             h.label.setVisibility(View.VISIBLE);
         }
-        h.card.setOnClickListener(v -> launch(e));
+        h.card.setOnClickListener(v -> {
+            int pos = h.getBindingAdapterPosition();
+            if (pos != RecyclerView.NO_POSITION) {
+                ((MainActivity) ctx).openPreview(v, globalIndexAt(pos));
+            }
+        });
         h.card.setOnLongClickListener(v -> {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + e.pkg));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
@@ -290,14 +436,14 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     }
 
     /** Opens the tile's activity by explicit component, with no extras: a card can name nothing else. */
-    private void launch(Entry e) {
+    void launch(Entry e) {
         if (e.kind == Entry.HOME_SETTINGS) {
             ctx.startActivity(new Intent(ctx, HomeSettingsActivity.class)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             return;
         }
         Intent i = new Intent(Intent.ACTION_MAIN)
-                .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER)
+                .addCategory(e.launchCategory)
                 .setComponent(e.component)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         try {
@@ -339,9 +485,22 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
         return emptySlots > 0 ? docked : dockSize;
     }
 
-    /** A position focus can land on: an empty dock slot gives the last dock app. */
+    /** A position focus can land on: nearest real app on the current page. */
     int focusablePosition(int position) {
-        return DockSlots.focusable(position, docked, emptySlots);
+        if (items.isEmpty()) return 0;
+        int p = Math.max(0, Math.min(position, items.size() - 1));
+        if (items.get(p).kind != Entry.EMPTY) return p;
+        for (int i = p - 1; i >= 0; i--) {
+            if (items.get(i).kind != Entry.EMPTY) return i;
+        }
+        for (int i = p + 1; i < items.size(); i++) {
+            if (items.get(i).kind != Entry.EMPTY) return i;
+        }
+        return 0;
+    }
+
+    Entry entryAt(int position) {
+        return position >= 0 && position < items.size() ? items.get(position) : null;
     }
 
     String labelAt(int position) {
@@ -349,7 +508,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
     }
 
     float focusScale() {
-        return !animations ? 1f : advancedEffects ? 1.12f : 1.10f;
+        return !animations ? 1f : advancedEffects ? 1.04f : 1.03f;
     }
 
     /** A vivid colour sampled from the app's banner (or icon), cached per entry; a card's accent when it set one. */
@@ -404,7 +563,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
 
     /** Corner radius for a tile of this width: 16dp at the design width, proportionally less when smaller. */
     static float cornerRadius(int tileWidthPx, float density) {
-        return 16f * density * Math.min(1f, tileWidthPx / (DESIGN_W_DP * density));
+        return 12f * density;
     }
 
     static final class Holder extends RecyclerView.ViewHolder {
@@ -430,14 +589,13 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
             this.reducedMotion = reducedMotion;
 
             final float density = v.getResources().getDisplayMetrics().density;
-            card.setOutlineProvider(new ViewOutlineProvider() {
-                @Override
-                public void getOutline(View view, Outline outline) {
-                    // 16dp at the design width, scaled down with the tile so small tiles keep the same shape.
-                    outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), cornerRadius(view.getWidth(), density));
-                }
-            });
-            card.setClipToOutline(true);
+            // No Outline shadow on tiles: a roundRect shadow mismatches the squircle clip and leaks gray corners.
+            card.setOutlineProvider(null);
+            card.setElevation(0f);
+            card.setClipToOutline(false);
+            // Cache each small masked tile (0.08 MP) in VRAM so DST_IN runs only on bind, not every frame.
+            card.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+            card.setSoundEffectsEnabled(false);
 
             card.setOnKeyListener((view, keyCode, event) -> {
                 if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
@@ -451,7 +609,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 view.animate().cancel();
                 banner.animate().cancel();
                 name.animate().cancel();
-                float scale = !animations ? 1f : advancedEffects ? 1.12f : 1.10f;
+                float scale = !animations ? 1f : advancedEffects ? 1.04f : 1.03f;
                 float s = focused ? scale : 1f;
                 if (!animations) {
                     view.setScaleX(1f);
@@ -465,7 +623,7 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 } else if (reducedMotion) {
                     view.animate().scaleX(s).scaleY(s)
                             .translationY(focused && advancedEffects ? -4f * density : 0f)
-                            .translationZ(focused && advancedEffects ? 8f * density : 0f)
+                            .translationZ(0f)
                             .setDuration(focused ? 120 : 80)
                             .setInterpolator(new DecelerateInterpolator())
                             .withLayer().start();
@@ -473,9 +631,9 @@ public class AppAdapter extends RecyclerView.Adapter<AppAdapter.Holder> {
                 } else {
                     view.animate().scaleX(s).scaleY(s)
                             .translationY(focused && advancedEffects ? -4f * density : 0f)
-                            .translationZ(focused && advancedEffects ? 8f * density : 0f)
-                            .setDuration(advancedEffects ? (focused ? 220 : 170) : (focused ? 260 : 180))
-                            .setInterpolator(new OvershootInterpolator(focused ? (advancedEffects ? 0.7f : 1.6f) : 0f))
+                            .translationZ(0f)
+                            .setDuration(focused ? 83 : 120) // FocusOn.brlan: 5 frames @ 60fps
+                            .setInterpolator(new DecelerateInterpolator())
                             .withLayer().start();
                     if (advancedEffects) {
                         banner.animate().scaleX(focused ? 1.035f : 1f).scaleY(focused ? 1.035f : 1f)

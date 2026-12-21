@@ -14,6 +14,12 @@ android {
         versionName '2.3'
     }
 
+    // Optional private audio overlay. Never package personal files by default.
+    if (providers.gradleProperty("localAudio").orNull == "true") {
+        sourceSets.debug.res.srcDir("src/localAudio/res")
+        sourceSets.release.res.srcDir("src/localAudio/res")
+    }
+
     buildTypes {
         release {
             // R8 strips and optimises the code (AndroidX included): smaller APK, faster start on a slow TV CPU.
