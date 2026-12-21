@@ -4,6 +4,16 @@ A Wii Menu–inspired launcher for Android TV and Fire TV. This is a launcher-on
 
 **v31** brings back the springy blue focus ring. The ring glides between apps while the tiles stay still. Press OK and the whole menu zooms toward the selected channel as the preview fades in.
 
+## Screenshots and demo
+
+| Home menu | Channel preview |
+| --- | --- |
+| ![Channel grid with a cyan focus ring, clock and app tiles](docs/media/home.png) | ![Prime Video preview with Wii Menu and Start buttons](docs/media/channel-preview.png) |
+
+[![Animated demo of the focus ring sliding between apps and the menu zooming into a channel](docs/media/navigation.gif)](docs/media/navigation.mp4)
+
+[Download the 720p MP4](https://raw.githubusercontent.com/Rapou7/ChannelHome-FireTV/main/docs/media/navigation.mp4). Recorded on a Fire TV Stick Lite running v31.
+
 ## Using the remote
 
 | Control | Action |
